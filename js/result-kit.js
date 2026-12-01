@@ -22,6 +22,14 @@
  *   metrics:  [{ label: "焦虑", value: "2.1", frac: 0.42, tone: "ok|mid|high" }],   // frac 0~1 画横条，可省
  *   notes:    ["最多 6 条提示（可选）"]
  * }
+ *
+ * 结果 H5 链接再复制（云端报告）：有些测试会把结果发到云端生成一个 H5 报告链接，
+ *   链接存在本机 localStorage 的 rk.cloud.links.v1 里（key → { reportUrl, status })。
+ *   历史记录里要能再次复制这个链接，有两种办法给 kit 一个“云端 key”：
+ *   1. 保存时传：ResultKit.save(summary, { shareKey: "…" })，key 随记录一起存下来；
+ *   2. 事后推导：configure 时给 shareKeyOf: function (rec) { return "…" 或 null }，
+ *      kit 拿每条记录（旧记录也能）现场算出 key。两种都没有的记录不显示复制按钮。
+ *   复制时按记录 id 现查链接（密钥不进 DOM），剪贴板 API 不可用时用 textarea 兜底。
  */
 (function (root) {
   "use strict";
@@ -113,6 +121,7 @@
     var rec = { id: uid(), t: Date.now(), title: cfg.title, s: clean(summary) };
     var nk = getNick(); if (nk) rec.nick = nk;
     if (opts && opts.data !== undefined) rec.d = opts.data;
+    if (opts && typeof opts.shareKey === "string" && opts.shareKey) rec.shareKey = opts.shareKey;
     var st = readStore();
     var rest = st.items.sort(function (a, b) { return b.t - a.t; });
     // 同一份作答在同一次打开页面里重复交卷（比如返回修改又提交，但答案没变），只更新最新一条，不重复记
@@ -169,6 +178,57 @@
     try { root.localStorage.removeItem(key()); } catch (e) {}
   }
 
+  /* ---------- 结果 H5 链接再复制 ---------- */
+  var LINKS_KEY = "rk.cloud.links.v1";   // 云端报告链接库：{ v:1, items: { key: { reportId, reportUrl, status } } }
+  function readLinks() {
+    try {
+      var raw = root.localStorage.getItem(LINKS_KEY);
+      if (!raw) return {};
+      var d = JSON.parse(raw);
+      return d && d.items && typeof d.items === "object" ? d.items : {};
+    } catch (e) { return {}; }
+  }
+  /** 记录对应的云端 key：保存时存的优先，其次用 configure 的 shareKeyOf(rec) 现场推导。 */
+  function shareKeyOf(rec) {
+    if (!rec) return null;
+    if (typeof rec.shareKey === "string" && rec.shareKey) return rec.shareKey;
+    if (typeof cfg.shareKeyOf === "function") {
+      try { var k = cfg.shareKeyOf(rec); return typeof k === "string" && k ? k : null; } catch (e) { return null; }
+    }
+    return null;
+  }
+  /** 记录对应的有效结果链接；没有或已失效返回 null。每次现查，不缓存。 */
+  function shareLinkFor(rec) {
+    var k = shareKeyOf(rec);
+    if (!k) return null;
+    var it = readLinks()[k];
+    if (!it || it.status !== "active" || typeof it.reportUrl !== "string" || !it.reportUrl) return null;
+    return it.reportUrl;
+  }
+  function copyTextFallback(text) {
+    var ta = document.createElement("textarea");
+    ta.value = text; ta.setAttribute("readonly", "");
+    ta.style.position = "fixed"; ta.style.opacity = "0"; ta.style.top = "0";
+    document.body.appendChild(ta);
+    ta.select();
+    var ok = false;
+    try { ok = document.execCommand("copy"); } catch (e) { ok = false; }
+    document.body.removeChild(ta);
+    return ok;
+  }
+  function copyText(text) {
+    if (root.navigator && root.navigator.clipboard && typeof root.navigator.clipboard.writeText === "function") {
+      return root.navigator.clipboard.writeText(text).then(function () { return true; }, function () { return copyTextFallback(text); });
+    }
+    return Promise.resolve(copyTextFallback(text));
+  }
+  function copyShareLink(id) {
+    var rec = list().filter(function (r) { return r.id === id; })[0];
+    var url = rec ? shareLinkFor(rec) : null;
+    if (!url) { toast("这条记录没有可复制的结果链接"); return; }
+    copyText(url).then(function (ok) { toast(ok ? "链接已复制" : "没复制上，再点一次"); });
+  }
+
   /* ---------- 样式 ---------- */
   var cssDone = false;
   function injectCss() {
@@ -192,7 +252,9 @@
       ".rk-head h2{margin:0;flex:1;font:500 18px/1.3 " + SERIF + ";color:" + INK + "}",
       ".rk-x{appearance:none;border:0;background:transparent;font-size:26px;line-height:1;color:" + MUTED + ";min-width:44px;min-height:44px;cursor:pointer}",
       ".rk-body{padding:14px 16px;overflow:auto;-webkit-overflow-scrolling:touch;flex:1}",
-      ".rk-foot{display:flex;gap:8px;padding:12px 16px calc(12px + env(safe-area-inset-bottom));border-top:1px solid " + TRACK + ";background:" + PAPER + "}",
+      ".rk-foot{display:flex;flex-wrap:wrap;gap:8px;padding:12px 16px calc(12px + env(safe-area-inset-bottom));border-top:1px solid " + TRACK + ";background:" + PAPER + "}",
+      ".rk-copy{appearance:none;flex:0 0 auto;border:1px solid " + GREEN + ";background:transparent;color:" + GREEN + ";border-radius:12px;min-width:56px;font:inherit;font-size:14px;cursor:pointer;min-height:56px;padding:0 10px}",
+      ".rk-copy:focus-visible{outline:3px solid " + GOLD + ";outline-offset:2px}",
       ".rk-empty{text-align:center;color:" + MUTED + ";padding:32px 8px;font-size:15px}",
       ".rk-item{display:flex;gap:8px;align-items:stretch;margin:0 0 10px}",
       ".rk-open{appearance:none;flex:1;text-align:left;border:1px solid " + TRACK + ";background:" + SHEET + ";border-radius:4px 14px 4px 14px;padding:10px 12px;font:inherit;color:" + INK + ";cursor:pointer;min-height:56px}",
@@ -680,7 +742,8 @@
     var body = warn;
     if (!items.length) body += '<div class="rk-empty">还没有记录。<br>做完一次测试，结果会自动留在这里。</div>';
     else body += '<p class="rk-note">最多保留最近 ' + MAX + " 条，只存在这台设备上，不会上传。</p>" + items.map(function (r) {
-      return '<div class="rk-item"><button type="button" class="rk-open" data-rk-open="' + esc(r.id) + '"><b>' + esc(fmt(r.t)) + (r.nick ? " · " + esc(r.nick) : "") + "</b><span>" + esc(r.s.headline) + '</span></button><button type="button" class="rk-del" data-rk-del="' + esc(r.id) + '" aria-label="删除这条记录">删除</button></div>';
+      var copyBtn = shareLinkFor(r) ? '<button type="button" class="rk-copy" data-rk-copy="' + esc(r.id) + '">分享结果</button>' : "";
+      return '<div class="rk-item"><button type="button" class="rk-open" data-rk-open="' + esc(r.id) + '"><b>' + esc(fmt(r.t)) + (r.nick ? " · " + esc(r.nick) : "") + "</b><span>" + esc(r.s.headline) + '</span></button>' + copyBtn + '<button type="button" class="rk-del" data-rk-del="' + esc(r.id) + '" aria-label="删除这条记录">删除</button></div>';
     }).join("");
     var foot = '<button type="button" class="rk-btn danger" data-rk-clear ' + (items.length ? "" : "disabled") + '>清空全部</button><button type="button" class="rk-btn primary" data-rk-close>关闭</button>';
     openOverlay("历史记录 · " + cfg.title, body, foot);
@@ -688,9 +751,10 @@
   function showDetail(id) {
     var rec = list().filter(function (r) { return r.id === id; })[0];
     if (!rec) { showHistory(); return; }
+    var copyBtn = shareLinkFor(rec) ? '<button type="button" class="rk-btn" data-rk-copy="' + esc(rec.id) + '">分享结果</button>' : "";
     openOverlay("记录详情", cardHtml(rec),
       '<button type="button" class="rk-btn" data-rk-back>返回列表</button>' +
-      '<button type="button" class="rk-btn primary" data-rk-img="' + esc(rec.id) + '">导出图片</button>' +
+      '<button type="button" class="rk-btn primary" data-rk-img="' + esc(rec.id) + '">导出图片</button>' + copyBtn +
       '<button type="button" class="rk-btn danger" data-rk-del="' + esc(rec.id) + '" data-from="detail">删除</button>');
   }
   function askDelete(id, fromDetail) {
@@ -1033,6 +1097,7 @@
     if (!overlay) return;
     if (t.closest("[data-rk-close]")) { closeOverlay(); return; }
     if ((b = t.closest("[data-rk-open]"))) { showDetail(b.getAttribute("data-rk-open")); return; }
+    if ((b = t.closest("[data-rk-copy]"))) { copyShareLink(b.getAttribute("data-rk-copy")); return; }
     if ((b = t.closest("[data-rk-del]"))) { askDelete(b.getAttribute("data-rk-del"), b.getAttribute("data-from") === "detail"); return; }
     if (t.closest("[data-rk-clear]")) { askClear(); return; }
     if (t.closest("[data-rk-back]")) { showHistory(); return; }

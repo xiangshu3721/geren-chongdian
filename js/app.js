@@ -197,7 +197,7 @@
       var d = load(), old = todayRecord(d);
       if (old) d.records = d.records.filter(function (r) { return r !== old; });
       d.records.push(rec2); save(d);
-      try { if (RK) RK.save(summaryOf(rec2)); } catch (e) { if (window.console) console.error(e); }
+      try { if (RK) RK.save(summaryOf(rec2), { shareKey: gcdShareKey(rec2.ts) }); } catch (e) { if (window.console) console.error(e); }
       draft = null; location.hash = "#/map";
     };
   }
@@ -247,6 +247,14 @@
     view.innerHTML = h; view.className = "fade";
     mountCloud(rec);
   }
+
+  /* 云端 key：与 cloud-client 的 gcdOrderKey 同式。交卷时把 gcdShareKey(rec2.ts) 随
+   * ResultKit 记录存下；mountCloud 用的 submissionKey 就是同一份记录的 rec.ts，
+   * 所以历史里的 key 与云端链接库里的 key 能对上。
+   * 旧记录不配 shareKeyOf：RK 记录的 rec.t 与 rec2.ts 是两次 Date.now()，对不上；
+   * 按日期查应用存档也不可行——同一天重做会产生多条 RK 记录，而 gcd.v1 每天只留
+   * 最新一条，日期查到的 ts 无法证明属于哪一条 RK 记录。旧记录没有按钮。 */
+  function gcdShareKey(ts) { return "gcd:" + String(ts); }
 
   /* 地图算完自动交一次。同一条本地记录（ts）只交一次；覆盖今天会换 ts，云端新开 reportId。自述不进上传体。 */
   function mountCloud(rec) {
